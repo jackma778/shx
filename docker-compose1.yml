@@ -1,23 +1,22 @@
-version: "3"
-
 services:
   mcpv2:
-    image: v2fly/v2fly-core:v4.45.2
+    build: ./docker
     container_name: mcpv2
     restart: always
     network_mode: host
     logging:
-      driver: "json-file"
+      driver: json-file
       options:
         max-size: "5k"
         max-file: "2"
     volumes:
       - ./:/usr/local/share/v2ray
+    working_dir: /usr/local/share/v2ray
+    entrypoint: ["/bin/sh", "/usr/local/share/v2ray/shx-docker-entrypoint.sh"]
+    command: ["--nodeid=${nodeId:-0}", "--grpc=127.0.0.1:8079"]
     healthcheck:
-      test: ["CMD", "sh", "-c", "pgrep -f get_server_config && pgrep -f v2scar_alpine || echo 1"]
+      test: ["CMD-SHELL", "pgrep -x xray >/dev/null && pgrep -x v2scar_alpine >/dev/null"]
       interval: 30s
       timeout: 3s
-      retries: 1
-      start_period: 15s
-    working_dir: /usr/local/share/v2ray
-    command: sh -c "/usr/local/share/v2ray/v2scar_alpine -id=${nodeId} -gp=127.0.0.1:8079 & sleep 2 && /usr/local/share/v2ray/xray run -c server_config.json || sleep 30"
+      retries: 2
+      start_period: 30s

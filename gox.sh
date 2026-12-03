@@ -1,341 +1,273 @@
 #!/bin/bash
-# This file is accessible as https://install.direct/go.sh
-# Original source is located at github.com/v2fly/v2ray-core/release/install-release.sh
+set -euo pipefail
 
-# If not specify, default meaning of return value:
-# 0: Success
-# 1: System error
-# 2: Application error
-# 3: Network error
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+INSTALL_DIR=/usr/bin/v2ray
+UNIT_DIR=/etc/systemd/system
+XRAY_VERSION=v26.6.27
+V2SCAR_RELEASE_BASE=${V2SCAR_RELEASE_BASE:-https://github.com/jackma778/shx/releases/download/v0.2}
 
-# CLI arguments
-PROXY=''
-HELP=''
-FORCE=''
-CHECK=''
-REMOVE=''
-VERSION=''
-VSRC_ROOT='/tmp/v2ray'
-EXTRACT_ONLY=''
-LOCAL=''
-LOCAL_INSTALL=''
-DIST_SRC='github'
-ERROR_IF_UPTODATE=''
-API='https://api.cjy.me'
+API=https://api.cjy.me
+TOKEN_FILE=/root/.mcptoken
+BOOTSTRAP_TOKEN=MJJ6688
+MIN_SIDECAR_PATCH=23
+WORK_DIR=
 
-CUR_VER=""
-ARCH=$(uname -m)
-if [[ $ARCH == "armv7"* ]]; then
-    #DOWNLOAD_LINK="https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-arm32-v7a.zip"
-    DOWNLOAD_LINK="https://github.com/XTLS/Xray-core/releases/download/v26.6.27/Xray-linux-arm32-v7a.zip"
-    V2SCAR_LINK="https://github.com/jackma778/shx/releases/download/v0.1/v2scar_linuxarm64"
-elif [[ $ARCH == "aarch64" ]]; then
-    #DOWNLOAD_LINK="https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-arm64-v8a.zip"
-    DOWNLOAD_LINK="https://github.com/XTLS/Xray-core/releases/download/v26.6.27/Xray-linux-arm64-v8a.zip"
-    V2SCAR_LINK="https://github.com/jackma778/shx/releases/download/v0.1/v2scar_linuxarm64"
-elif [[ $ARCH == "x86_64" ]]; then
-    #DOWNLOAD_LINK="https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip"
-    DOWNLOAD_LINK="https://github.com/XTLS/Xray-core/releases/download/v26.6.27/Xray-linux-64.zip"
-    V2SCAR_LINK="https://github.com/jackma778/shx/releases/download/v0.1/v2scar_linux64"
-fi
-
-VDIS=''
-ZIPFILE="/tmp/v2ray/v2ray.zip"
-V2RAY_RUNNING=0
-
-CMD_INSTALL=""
-CMD_UPDATE=""
-SOFTWARE_UPDATED=0
-
-SYSTEMCTL_CMD=$(command -v systemctl 2>/dev/null)
-SERVICE_CMD=$(command -v service 2>/dev/null)
-
-#######color code########
-RED="31m"      # Error message
-GREEN="32m"    # Success message
-YELLOW="33m"   # Warning message
-BLUE="36m"     # Info message
-
-
-#########################
-while [[ $# > 0 ]]; do
-    case "$1" in
-        -p|--proxy)
-        PROXY="-x ${2}"
-        shift # past argument
-        ;;
-        -h|--help)
-        HELP="1"
-        ;;
-        -f|--force)
-        FORCE="1"
-        ;;
-        -c|--check)
-        CHECK="1"
-        ;;
-        --remove)
-        REMOVE="1"
-        ;;
-        --version)
-        VERSION="$2"
-        shift
-        ;;
-        --extract)
-        VSRC_ROOT="$2"
-        shift
-        ;;
-        --extractonly)
-        EXTRACT_ONLY="1"
-        ;;
-        -l|--local)
-        LOCAL="$2"
-        LOCAL_INSTALL="1"
-        shift
-        ;;
-        --source)
-        DIST_SRC="$2"
-        shift
-        ;;
-        --errifuptodate)
-        ERROR_IF_UPTODATE="1"
-        ;;
-        *)
-                # unknown option
-        ;;
-    esac
-    shift # past argument or value
-done
-
-###############################
-colorEcho(){
-    echo -e "\033[${1}${@:2}\033[0m" 1>& 2
+die() {
+    printf '错误：%s\n' "$*" >&2
+    exit 1
 }
 
-archAffix(){
-    case "${1:-"$(uname -m)"}" in
-        i686|i386)
-            echo '32'
-        ;;
-        x86_64|amd64)
-            echo '64'
-        ;;
-        *armv7*|armv6l)
-            echo 'arm'
-        ;;
-        *armv8*|aarch64)
-            echo 'arm64'
-        ;;
-        *mips64le*)
-            echo 'mips64le'
-        ;;
-        *mips64*)
-            echo 'mips64'
-        ;;
-        *mipsle*)
-            echo 'mipsle'
-        ;;
-        *mips*)
-            echo 'mips'
-        ;;
-        *s390x*)
-            echo 's390x'
-        ;;
-        ppc64le)
-            echo 'ppc64le'
-        ;;
-        ppc64)
-            echo 'ppc64'
-        ;;
-        *)
-            return 1
-        ;;
-    esac
-
-        return 0
+require_root() {
+    [[ $EUID -eq 0 ]] || die '请使用 root 执行。'
 }
 
-zipRoot() {
-    unzip -lqq "$1" | awk -e '
-        NR == 1 {
-            prefix = $4;
-        }
-        NR != 1 {
-            prefix_len = length(prefix);
-            cur_len = length($4);
-
-            for (len = prefix_len < cur_len ? prefix_len : cur_len; len >= 1; len -= 1) {
-                sub_prefix = substr(prefix, 1, len);
-                sub_cur = substr($4, 1, len);
-
-                if (sub_prefix == sub_cur) {
-                    prefix = sub_prefix;
-                    break;
-                }
-            }
-
-            if (len == 0) {
-                prefix = "";
-                nextfile;
-            }
-        }
-        END {
-            print prefix;
-        }
-    '
+api_call() {
+    local endpoint=$1
+    shift
+    curl -fsS --connect-timeout 10 --max-time 30 --get "$API/api/$endpoint" "$@"
 }
 
-installSoftware(){
-    if [ "$(id -u)" -ne "0" ]; then
-        colorEcho ${RED} "使用 root 执行此脚本。" >&2
-        exit 1
-    fi
-    if [ -f /etc/systemd/system/v2scar.service ]; then
-        colorEcho ${RED} "检测到mcp已安装，如需重装请先执行卸载。"
-        exit 1
-    fi
-    COMPONENT=$1
-    if [[ -n `command -v $COMPONENT` ]]; then
-        return 0
-    fi
-
-    getPMT
-    if [[ $? -eq 1 ]]; then
-        colorEcho ${RED} "The system package manager tool isn't APT or YUM, please install ${COMPONENT} manually."
-        return 1
-    fi
-    if [[ $SOFTWARE_UPDATED -eq 0 ]]; then
-        colorEcho ${BLUE} "Updating software repo"
-        $CMD_UPDATE
-        SOFTWARE_UPDATED=1
-    fi
-
-    colorEcho ${BLUE} "Installing ${COMPONENT}"
-    $CMD_INSTALL $COMPONENT
-    if [[ $? -ne 0 ]]; then
-        colorEcho ${RED} "Failed to install ${COMPONENT}. Please install it manually."
-        return 1
-    fi
-    return 0
+env_value() {
+    local key=$1 file=$2
+    [[ -f $file ]] || return 0
+    awk -v key="$key=" 'index($0, key)==1 {print substr($0, length(key)+1); exit}' "$file"
 }
 
-# return 1: not apt, yum, or zypper
-getPMT(){
-    if [[ -n `command -v apt-get` ]];then
-        CMD_INSTALL="apt-get -y -qq install"
-        CMD_UPDATE="apt update -y"
-    elif [[ -n `command -v yum` ]]; then
-        CMD_INSTALL="yum -y -q install"
-        CMD_UPDATE="yum -q makecache"
-    elif [[ -n `command -v zypper` ]]; then
-        CMD_INSTALL="zypper -y install"
-        CMD_UPDATE="zypper ref"
+read_node_credentials() {
+    read -rp '请输入主机识别 ID：' node_id
+    [[ $node_id =~ ^[1-9][0-9]*$ ]] || die '主机识别 ID 必须为正整数。'
+    node_token=$(env_value "$node_id" "$TOKEN_FILE")
+    node_token=${node_token:-$BOOTSTRAP_TOKEN}
+    local result rotated
+    while true; do
+        result=$(api_call verify_server_token --data-urlencode "id=$node_id" --data-urlencode "token=$node_token") ||
+            die '连接 MCP 失败，请稍后重试。'
+        [[ $result == 1 ]] && break
+        read -rsp '验证未通过，请输入「我的主机」中的节点 Token：' node_token
+        printf '\n'
+        [[ -n $node_token ]] || die '未输入 Token。'
+    done
+    if [[ $node_token == "$BOOTSTRAP_TOKEN" ]]; then
+        rotated=$(api_call refresh_server_token --data-urlencode "id=$node_id" --data-urlencode "token=$node_token") ||
+            die '节点 Token 更新失败。'
+        [[ $rotated =~ ^newToken=([A-Za-z0-9]+)$ ]] || die 'MCP 未返回有效的新 Token。'
+        node_token=${BASH_REMATCH[1]}
+    fi
+}
+
+remember_node_token() {
+    local tmp
+    tmp=$(mktemp "$TOKEN_FILE.XXXXXX")
+    if [[ -f $TOKEN_FILE ]]; then
+        awk -v key="$node_id=" 'index($0, key)!=1' "$TOKEN_FILE" > "$tmp"
+    fi
+    printf '%s=%s\n' "$node_id" "$node_token" >> "$tmp"
+    mv -f -- "$tmp" "$TOKEN_FILE"
+}
+
+load_node_credentials() {
+    local file=$1
+    node_id=$(env_value nodeId "$file")
+    node_token=$(env_value token "$file")
+    [[ $node_id =~ ^[1-9][0-9]*$ && -n $node_token ]] || die '找不到已安装节点的配置。'
+}
+
+verify_sidecar() {
+    local binary=$1 output
+    output=$("$binary" --version) || die 'v2scar 无法运行，请检查二进制与主机架构。'
+    if [[ $output =~ [[:space:]]0\.0\.([0-9]+)($|[[:space:]]) ]] &&
+        (( 10#${BASH_REMATCH[1]} >= MIN_SIDECAR_PATCH )); then
+        printf '%s\n' "$output"
     else
-        return 1
+        die '远程重启需要 v2scar 0.0.23 或更高的 0.0.x 版本。'
     fi
-    return 0
-}
-refreshPort(){
-    if [ ! -f /etc/systemd/system/v2scar.service ]; then
-        colorEcho ${RED} "未检测到mcp服务端，请先安装"
-        exit 0
-    fi
-    new_nodeid=`grep -oP '(?<=--nodeid=)\d+' /etc/systemd/system/v2scar.service`
-    new_token=$(grep "^$new_nodeid=" /root/.mcptoken | cut -d '=' -f 2)
-    if [ -z "$new_token" ]; then
-        colorEcho ${RED} "您的mcp服务端过旧,无法使用脚本更换端口，请先执行卸载后重新安装"
-        exit 0
-    fi
-    while true; do
-            echo "正在验证$nodeid的主机token：$new_token"
-            verify=$(curl -s "$API/api/verify_server_token?token=$new_token&id=$new_nodeid")
-            if [ "$verify" == "1" ]; then
-                    sed -i "s|^$new_nodeid=.*|$new_nodeid=$new_token|" /root/.mcptoken
-                    echo "token验证通过：$new_nodeid=$new_token"
-                    break
-            else
-                    colorEcho ${RED} "验证失败，请输入账户全局token或 输入识别ID为：$new_nodeid 的主机token ，您可以在"我的主机"页面查询到："
-                    read new_token
-            fi
-    done
-    read -p "请输入需要更换的新端口 (直接回车随机生成): " new_port
-    if [ -z "$new_port" ]; then
-            new_port=$((RANDOM % 49001 + 1000))
-    fi
-    refresh_port=$(curl -s "$API/api/refresh_server_port?token=$new_token&id=$new_nodeid&port=$new_port")
-            if [[ $refresh_port =~ ^newPort= ]]; then
-                    new_port=$(echo $refresh_port | cut -d '=' -f 2)
-                    colorEcho ${GREEN} "端口更换成功，新端口为：$new_port"
-            else
-                    colorEcho ${RED} "端口更换失败，失败原因为：$refresh_port"
-                    exit 1
-            fi
 }
 
-installV2Ray(){
-    colorEcho ${GREEN} "请先在网页添加主机信息后，再继续操作本脚本" 
-    while true; do
-            colorEcho ${BLUE} "请输入主机识别ID："
-            read new_nodeid
+download_file() {
+    local url=$1 target=$2
+    curl -fsSL --connect-timeout 10 --max-time 180 --retry 2 --output "$target" "$url" || return 1
+    [[ -s $target ]] || die '下载文件为空。'
+}
 
-            # 检查输入是否是数字
-            if [[ "$new_nodeid" =~ ^[0-9]+$ ]]; then
-                    break
-            else
-                    colorEcho ${RED} "主机识别ID是一个数字，请确认"
-            fi
-    done
-
-    if [ ! -f /root/.mcptoken ]; then
-            echo "$new_nodeid=MJJ6688" > /root/.mcptoken
+install_file() {
+    local source=$1 target=$2 mode=$3 tmp
+    tmp=$(mktemp "$target.XXXXXX")
+    if ! install -m "$mode" -- "$source" "$tmp" || ! mv -f -- "$tmp" "$target"; then
+        rm -f -- "$tmp"
+        die "写入失败：$target"
     fi
+}
 
-
-    new_token=$(grep "^$new_nodeid=" /root/.mcptoken | cut -d '=' -f 2)
-    if [ -z "$new_token" ]; then
-            new_token="MJJ6688"
+cleanup() {
+    if [[ -n $WORK_DIR ]]; then
+        rm -rf -- "$WORK_DIR"
     fi
+}
 
+select_arch() {
+    case "$(uname -m)" in
+        x86_64)
+            xray_asset=Xray-linux-64.zip
+            sidecar_asset=v2scar_linux64
+            xray_sha256=b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf
+            ;;
+        aarch64|arm64)
+            xray_asset=Xray-linux-arm64-v8a.zip
+            sidecar_asset=v2scar_linuxarm64
+            xray_sha256=13a251379bea366c2cf10363ad71e75734193d401f26f518bf0c25e5c8f8c931
+            ;;
+        armv7*)
+            xray_asset=Xray-linux-arm32-v7a.zip
+            sidecar_asset=v2scar_linuxarmv7
+            xray_sha256=c77245cf9bfd6b8ae0fa8247cd65a3478f1951e9712fcde0f0dda4a31e2ac26c
+            ;;
+        *) die '不支持此主机架构。' ;;
+    esac
+}
 
-    while true; do
-            echo "正在验证$new_nodeid的主机token：$new_token"
-            verify=$(curl -s "$API/api/verify_server_token?token=$new_token&id=$new_nodeid")
-            if [ "$verify" == "1" ] && [ "$new_token" == "MJJ6688" ]; then
-                    refresh=$(curl -s "$API/api/refresh_server_token?token=$new_token&id=$new_nodeid")
-                    if [[ $refresh =~ newToken=([a-zA-Z0-9]+) ]]; then
-                            new_token=$(echo $refresh | cut -d '=' -f 2)
-                    else
-                            echo "$refresh"
-                            colorEcho ${RED} "刷新token失败,mcp提供的解锁功能将受限"
-                            break
-                    fi
-            elif [ "$verify" == "1" ]; then
-                    break
-            else
-                    colorEcho ${RED} "验证失败，请输入账户全局token或 输入识别ID为：$new_nodeid 的主机token ，您可以在"我的主机"页面查询到："
-                    read new_token
-            fi
+ensure_download_tools() {
+    local missing=() tool
+    for tool in curl unzip; do
+        command -v "$tool" >/dev/null || missing+=("$tool")
     done
-
-
-    if grep -q "^$new_nodeid=" /root/.mcptoken; then
-            sed -i "s|^$new_nodeid=.*|$new_nodeid=$new_token|" /root/.mcptoken
+    (( ${#missing[@]} )) || return 0
+    if command -v apt-get >/dev/null; then
+        apt-get update && apt-get install -y "${missing[@]}"
+    elif command -v dnf >/dev/null; then
+        dnf install -y "${missing[@]}"
+    elif command -v yum >/dev/null; then
+        yum install -y "${missing[@]}"
+    elif command -v zypper >/dev/null; then
+        zypper --non-interactive install "${missing[@]}"
     else
-            echo "$new_nodeid=$new_token" >> /root/.mcptoken
+        die '请先安装 curl 和 unzip。'
     fi
-    token=$new_token
-    echo "token验证通过：$new_nodeid=$new_token"
+}
 
-# 优化内核参数 检查是否存在重复配置项
-if ! grep -q "^net.ipv4.tcp_congestion_control = bbr" /etc/sysctl.conf; then
-    cat <<EOF >> /etc/sysctl.conf
+prepare_files() {
+    ensure_download_tools
+    select_arch
+    WORK_DIR=$(mktemp -d)
+    local source=${V2SCAR_BIN_SOURCE:-}
+    if [[ -z $source && $sidecar_asset == v2scar_linux64 && -f $SCRIPT_DIR/v2scar_alpine ]]; then
+        source="$SCRIPT_DIR/v2scar_alpine"
+    elif [[ -z $source && -f $SCRIPT_DIR/dist/$sidecar_asset ]]; then
+        source="$SCRIPT_DIR/dist/$sidecar_asset"
+    fi
+    if [[ -n $source ]]; then
+        install -m 0755 -- "$source" "$WORK_DIR/v2scar"
+    else
+        download_file "${V2SCAR_RELEASE_BASE%/}/$sidecar_asset" "$WORK_DIR/v2scar" ||
+            die '下载 v2scar 失败，可用 V2SCAR_BIN_SOURCE 指定本地二进制。'
+        chmod 0755 "$WORK_DIR/v2scar"
+    fi
+    verify_sidecar "$WORK_DIR/v2scar"
+    download_file "https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION/$xray_asset" "$WORK_DIR/xray.zip"
+    printf '%s  %s\n' "$xray_sha256" "$WORK_DIR/xray.zip" | sha256sum -c - || die 'Xray 压缩包校验失败。'
+    unzip -p "$WORK_DIR/xray.zip" xray > "$WORK_DIR/xray"
+    chmod 0755 "$WORK_DIR/xray"
+    "$WORK_DIR/xray" version >/dev/null
+    download_file https://github.com/v2fly/geoip/releases/latest/download/geoip.dat "$WORK_DIR/geoip.dat"
+    download_file https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat "$WORK_DIR/geosite.dat"
+}
+
+install_files() {
+    install -d -- "$INSTALL_DIR"
+    install_file "$WORK_DIR/v2scar" "$INSTALL_DIR/v2scar" 0755
+    install_file "$WORK_DIR/xray" "$INSTALL_DIR/xray" 0755
+    install_file "$WORK_DIR/geoip.dat" "$INSTALL_DIR/geoip.dat" 0644
+    install_file "$WORK_DIR/geosite.dat" "$INSTALL_DIR/geosite.dat" 0644
+}
+
+write_node_env() {
+    local tmp
+    tmp=$(mktemp "$INSTALL_DIR/.env.XXXXXX")
+    printf 'token=%s\nnodeId=%s\n' "$node_token" "$node_id" > "$tmp"
+    mv -f -- "$tmp" "$INSTALL_DIR/.env"
+}
+
+write_units() {
+    cat > "$WORK_DIR/v2ray.service" <<EOF
+[Unit]
+Description=MCP Xray
+Documentation=https://xtls.github.io
+After=network-online.target v2scar.service
+Wants=network-online.target
+BindsTo=v2scar.service
+
+[Service]
+User=root
+WorkingDirectory=$INSTALL_DIR
+ExecStartPre=/bin/sh -ec 'for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do if $INSTALL_DIR/xray run -test -config server_config.json >/dev/null 2>&1; then exit 0; fi; sleep 2; done; exit 1'
+ExecStart=$INSTALL_DIR/xray run -config $INSTALL_DIR/server_config.json
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+LimitNOFILE=1000000
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > "$WORK_DIR/v2scar.service" <<EOF
+[Unit]
+Description=MCP v2scar
+After=network-online.target
+Wants=network-online.target v2ray.service
+
+[Service]
+User=root
+WorkingDirectory=$INSTALL_DIR
+ExecStart=$INSTALL_DIR/v2scar --nodeid=$node_id
+LimitNOFILE=1000000
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    install_file "$WORK_DIR/v2ray.service" "$UNIT_DIR/v2ray.service" 0644
+    install_file "$WORK_DIR/v2scar.service" "$UNIT_DIR/v2scar.service" 0644
+}
+
+enable_managed_restart() {
+    local dropin="$UNIT_DIR/v2scar.service.d"
+    install -d -- "$dropin"
+    printf '[Service]\nEnvironment=V2SCAR_RESTART_MODE=systemd\nEnvironment=V2SCAR_XRAY_BIN=%s/xray\n' "$INSTALL_DIR" > "$WORK_DIR/90-mcp-restart.conf"
+    install_file "$WORK_DIR/90-mcp-restart.conf" "$dropin/90-mcp-restart.conf" 0644
+    systemctl daemon-reload
+}
+
+restart_node() {
+    systemctl restart v2scar.service v2ray.service
+    systemctl is-active --quiet v2scar.service
+    systemctl is-active --quiet v2ray.service
+}
+
+configure_kernel() {
+    local config=${1:-/etc/sysctl.conf} file missing
+    local -a existing=()
+    for file in "$config" /etc/sysctl.d/*.conf /run/sysctl.d/*.conf \
+        /usr/local/lib/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /lib/sysctl.d/*.conf; do
+        [[ ! -f $file ]] || existing+=("$file")
+    done
+    missing=$(awk '
+        /^[[:space:]]*[#;]/ { next }
+        index($0, "=") {
+            key = substr($0, 1, index($0, "=") - 1)
+            gsub(/^[[:space:]]*-?[[:space:]]*|[[:space:]]+$/, "", key)
+            gsub(/\//, ".", key)
+            if (FILENAME == "-") {
+                if (!(key in configured)) print
+            } else {
+                configured[key] = 1
+            }
+        }
+    ' "${existing[@]}" - <<'SYSCTL'
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
-EOF
-    sysctl -p
-fi
-
-if ! grep -q "^net.netfilter.nf_conntrack_max = 20971520" /etc/sysctl.conf; then
-    cat <<EOF >> /etc/sysctl.conf
 fs.file-max = 1000000
 fs.inotify.max_user_instances = 8192
 net.core.somaxconn = 32768
@@ -357,245 +289,126 @@ net.ipv4.tcp_syn_retries = 1
 net.ipv4.tcp_synack_retries = 1
 net.ipv4.tcp_timestamps = 0
 net.ipv4.tcp_max_orphans = 32768
-net.nf_conntrack_max = 20971520
 net.netfilter.nf_conntrack_max = 20971520
-EOF
-    sysctl -p
-fi
+net.nf_conntrack_max = 20971520
+SYSCTL
+    )
+    if [[ -n $missing ]]; then
+        printf '\n%s\n' "$missing" >> "$config"
+        sysctl -p /dev/stdin <<< "$missing" ||
+            printf 'Warning: some new sysctl settings could not be applied.\n' >&2
+    fi
+}
 
-
-if ! grep -q "*               soft    nofile           1000000" /etc/security/limits.conf; then
-    echo "*               soft    nofile           1000000
-*               hard    nofile          1000000" > /etc/security/limits.conf
-fi
-
-if ! grep -q "^ulimit -SHn 1000000" /etc/profile; then
-    echo "ulimit -SHn 1000000" >> /etc/profile
-    source /etc/profile
-fi
-
-    # ADD XRay.service(v2Ray.service)  and v2scar.service
-    echo "token=$new_token" > /usr/bin/v2ray/.env
-    echo "nodeId=$new_nodeid" >> /usr/bin/v2ray/.env
-    colorEcho ${BLUE} "ADD XRay.service(v2Ray.service) and v2scar.service"
-    if [[ -n "${SYSTEMCTL_CMD}" ]]; then
-        cat <<EOF > /etc/systemd/system/v2ray.service
-[Unit]
-Description=V2Ray Service
-Documentation=https://xtls.github.io
-After=network.target nss-lookup.target v2scar.service
-Requires=v2scar.service
-BindsTo=v2scar.service
-
-[Service]
-User=root
-WorkingDirectory=/usr/bin/v2ray/
-ExecStartPre=/bin/sleep 3
-ExecStart=/usr/bin/v2ray/xray run -config /usr/bin/v2ray/server_config.json
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-Restart=always
-RestartSec=60s
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-        cat <<EOF > /etc/systemd/system/v2scar.service
-[Unit]
-Description=v2scar
-Requires=v2ray.service
-BindsTo=v2ray.service
-
-[Service]
-WorkingDirectory=/usr/bin/v2ray/
-ExecStart=/usr/bin/v2ray/v2scar --nodeid=$new_nodeid
-ExecStop=/bin/sleep 6
-Restart=always
-RestartSec=60s
-User=root
-[Install]
-WantedBy=multi-user.target
-EOF
-
-        systemctl daemon-reload
-        systemctl enable v2ray.service
-        systemctl enable v2scar.service
-        colorEcho ${GREEN} "Install successfully."
-        if crontab -l |grep -v docker| grep -q "v2scar"; then
-            echo "pass"
-        else
-            echo "add crontab"
-            minute=$(shuf -i 0-59 -n 1)
-            hour=$(shuf -i 0-23 -n 1)
-            weekday=$(shuf -i 0-6 -n 1)
-            (crontab -l ; echo "$minute $hour * * $weekday systemctl restart v2scar") | crontab -
+schedule_node_restart() {
+    local current minute hour weekday
+    if ! current=$(LC_ALL=C crontab -l 2>&1); then
+        case "$current" in
+            'no crontab for '*) current= ;;
+            *) printf 'Warning: could not read crontab: %s\n' "$current" >&2; return 0 ;;
+        esac
+    fi
+    if awk '
+        /^[[:space:]]*#/ { next }
+        /(^|[[:space:]\/])systemctl[[:space:]]+restart[[:space:]]/ &&
+            /[[:space:]]v2scar(\.service)?([[:space:];|&]|$)/ { found = 1 }
+        END { exit !found }
+    ' <<< "$current"; then
+        return 0
+    fi
+    minute=$(shuf -i 0-59 -n 1)
+    hour=$(shuf -i 0-23 -n 1)
+    weekday=$(shuf -i 0-6 -n 1)
+    {
+        if [[ -n $current ]]; then
+            printf '%s\n' "$current"
         fi
-    else
-        colorEcho ${RED} "Failed to install XRay, Try use debian10 64"
-        return 2
-    fi
-
-}
-
-stopV2ray(){
-    colorEcho ${BLUE} "Shutting down V2Ray service."
-    ${SYSTEMCTL_CMD} stop v2ray && ${SYSTEMCTL_CMD} stop v2scar
-    if [[ $? -ne 0 ]]; then
-        colorEcho ${YELLOW} "Failed to shutdown V2Ray service."
-        return 2
-    fi
-    return 0
-}
-
-restartV2ray(){
-    colorEcho ${BLUE} "(Re)Starting up V2Ray service."
-    ntpdate time.windows.com && hwclock -w
-    systemctl restart v2scar.service && sleep 4
-    ps -ef | grep xray| grep server_config.json
-    if [ $? -eq 0 ];then
-        colorEcho ${GREEN} "OK" 
-    else
-        showLog
-        colorEcho ${RED} "FAILED"
-    fi
-}
-
-showLog(){
-    echo "======================================================================================================"
-    echo "v2scar日志如下"
-    journalctl -u v2scar.service -n 20 --no-pager
-    echo "======================================================================================================"
-    echo "v2ray日志如下"
-    journalctl -u v2ray.service -n 25 --no-pager
-    echo "======================================================================================================"
+        printf '%s %s * * %s systemctl restart v2scar\n' "$minute" "$hour" "$weekday"
+    } | crontab - || printf 'Warning: could not schedule node restarts.\n' >&2
 }
 
 
-
-remove(){
-        systemctl stop v2ray.service
-        systemctl stop v2scar.service
-        systemctl disable v2ray.service
-        systemctl disable v2scar.service
-        rm -rf "/etc/systemd/system/v2ray.service" "/etc/systemd/system/v2scar.service"
-        if [[ $? -ne 0 ]]; then
-            colorEcho ${RED} "Failed to remove V2Ray."
-            return 0
-        else
-            colorEcho ${GREEN} "Removed V2Ray successfully."
-            colorEcho ${BLUE} "If necessary, please remove configuration file and log file manually."
-            return 0
-        fi
+install_node() {
+    [[ ! -e $UNIT_DIR/v2scar.service ]] || die '节点已安装，请选择 1 更新。'
+    ensure_download_tools
+    read_node_credentials
+    prepare_files
+    install_files
+    remember_node_token
+    write_node_env
+    write_units
+    enable_managed_restart
+    systemctl enable v2scar.service v2ray.service
+    configure_kernel
+    restart_node
+    schedule_node_restart
 }
 
-update_geo(){
-    DAT_PATH="/usr/bin/v2ray"
-    XRAY_ZIP="${DAT_PATH}/xray.zip"
-
-    DOWNLOAD_LINK_GEOIP="https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
-    DOWNLOAD_LINK_GEOSITE="https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat"
-
-    mkdir -p "${DAT_PATH}"
-
-    colorEcho ${BLUE} "[INFO] Downloading V2scar..."
-    wget --no-check-certificate -q -O "${DAT_PATH}/v2scar" "${V2SCAR_LINK}"
-    if [ $? -ne 0 ]; then
-        colorEcho ${RED} "[ERROR] Failed to download V2scar"
-        exit 3
-    fi
-    chmod +x "${DAT_PATH}/v2scar"
-    colorEcho ${GREEN} "[OK] V2scar downloaded"
-
-    colorEcho ${BLUE} "[INFO] Downloading Xray..."
-    wget --no-check-certificate -q -O "${XRAY_ZIP}" "${DOWNLOAD_LINK}"
-    if [ $? -ne 0 ]; then
-        colorEcho ${RED} "[ERROR] Failed to download Xray"
-        exit 3
-    fi
-    colorEcho ${GREEN} "[OK] Xray downloaded"
-
-    colorEcho ${BLUE} "[INFO] Extracting Xray..."
-    unzip -o "${XRAY_ZIP}" -d "${DAT_PATH}" >/dev/null
-    if [ $? -ne 0 ]; then
-        colorEcho ${RED} "[ERROR] Failed to unzip Xray"
-        exit 3
-    fi
-    chmod +x "${DAT_PATH}/xray"
-    colorEcho ${GREEN} "[OK] Xray extracted"
-
-    colorEcho ${BLUE} "[INFO] Updating geoip.dat..."
-    wget --no-check-certificate -q -O "${DAT_PATH}/geoip.dat" "${DOWNLOAD_LINK_GEOIP}"
-    if [ $? -ne 0 ]; then
-        colorEcho ${RED} "[ERROR] Failed to download geoip.dat"
-        exit 3
-    fi
-
-    colorEcho ${BLUE} "[INFO] Updating geosite.dat..."
-    wget --no-check-certificate -q -O "${DAT_PATH}/geosite.dat" "${DOWNLOAD_LINK_GEOSITE}"
-    if [ $? -ne 0 ]; then
-        colorEcho ${RED} "[ERROR] Failed to download geosite.dat"
-        exit 3
-    fi
-
-    chmod 644 "${DAT_PATH}"/*.dat
-    colorEcho ${GREEN} "[OK] Geo files updated successfully"
+update_node() {
+    load_node_credentials "$INSTALL_DIR/.env"
+    [[ -f $UNIT_DIR/v2scar.service && -f $UNIT_DIR/v2ray.service ]] || die '找不到节点服务。'
+    prepare_files
+    install_files
+    enable_managed_restart
+    restart_node
 }
 
+refresh_port() {
+    command -v curl >/dev/null || die '请先安装 curl。'
+    load_node_credentials "$INSTALL_DIR/.env"
+    local port result
+    read -rp '请输入新的端口（回车由面板分配）：' port
+    if [[ -n $port ]] && { [[ ! $port =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); }; then
+        die '端口必须在 1–65535 之间。'
+    fi
+    result=$(api_call refresh_server_port --data-urlencode "id=$node_id" --data-urlencode "token=$node_token" \
+        --data-urlencode "port=$port") || die '更新节点端口失败。'
+    [[ $result =~ ^newPort=([0-9]{1,5})(\(|$) ]] || die 'MCP 未确认端口更新。'
+    restart_node
+}
 
+remove_node() {
+    systemctl disable --now v2scar.service v2ray.service
+    rm -f -- "$UNIT_DIR/v2scar.service" "$UNIT_DIR/v2ray.service" "$UNIT_DIR/v2scar.service.d/90-mcp-restart.conf"
+    systemctl daemon-reload
+}
 
-echo && echo -e " 分享小鸡@mjjcloudplatform ${Red_font_prefix}[v0.5]${Font_color_suffix}
-  -- v0.7 2026.3.6 -- 
-  
-  
-————————————
- ${Green_font_prefix}0.${Font_color_suffix} 安装&对接
- ${Green_font_prefix}1.${Font_color_suffix} 更新xray和geo
-————————————
- ${Green_font_prefix}2.${Font_color_suffix} 启动/重启
- ${Green_font_prefix}3.${Font_color_suffix} 停止
- ${Green_font_prefix}4.${Font_color_suffix} 查看日志
-————————————
- ${Green_font_prefix}9.${Font_color_suffix} 更换端口
-————————————
- ${Green_font_prefix}88.${Font_color_suffix} 卸载
-————————————
-" && echo
-read -e -p " 请输入数字:" num
-case "$num" in
-        0)
-        installSoftware curl
-        installSoftware wget
-        installSoftware unzip
-        installSoftware ca-certificates
-        installSoftware ntpdate
-        update_geo
-        installV2Ray "${ZIPFILE}" "${ZIPROOT}" || return $?
-        restartV2ray
-        ;;
-        1)
-        stopV2ray
-        update_geo
-        restartV2ray
-        ;;
-        2)
-        restartV2ray
-        ;;
-        3)
-        stopV2ray
-        ;;
-        4)
-        showLog
-        ;;
-        9)
-        refreshPort
-        restartV2ray
-        ;;
-        88)
-        remove
-            ;;
-        *)
-        echo "请输入正确数字 [0-4]"
-        ;;
-esac
+menu() {
+    cat <<'MENU'
+MCP systemd 节点
+ 0  安装并连接 MCP
+ 1  更新 v2scar、Xray 和地理数据
+ 2  启动或重启节点
+ 3  停止节点
+ 4  查看日志
+ 9  更换端口
+88  卸载服务
+MENU
+}
+
+main() {
+    if [[ ${1:-} == --help ]]; then
+        menu
+        return
+    fi
+    require_root
+    command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] || die '此脚本需在运行 systemd 的主机上执行。'
+    trap cleanup EXIT
+    local choice
+    menu
+    read -rp '请选择：' choice
+    case "$choice" in
+        0) install_node ;;
+        1) update_node ;;
+        2) restart_node ;;
+        3) systemctl stop v2scar.service v2ray.service ;;
+        4) journalctl -u v2scar.service -u v2ray.service -n 80 --no-pager ;;
+        9) refresh_port ;;
+        88) remove_node ;;
+        *) die '选项无效。' ;;
+    esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi
