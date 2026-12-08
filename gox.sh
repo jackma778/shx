@@ -245,6 +245,7 @@ BindsTo=v2scar.service
 User=root
 WorkingDirectory=$INSTALL_DIR
 ExecStartPre=/bin/sh -ec 'for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do if $INSTALL_DIR/xray run -test -config server_config.json >/dev/null 2>&1; then exit 0; fi; sleep 2; done; exit 1'
+ExecStartPre=/bin/sleep 2
 ExecStart=$INSTALL_DIR/xray run -config $INSTALL_DIR/server_config.json
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
@@ -261,10 +262,13 @@ EOF
 Description=MCP v2scar
 After=network-online.target
 Wants=network-online.target v2ray.service
+PartOf=v2ray.service
 
 [Service]
 User=root
 WorkingDirectory=$INSTALL_DIR
+Environment=V2SCAR_RESTART_MODE=systemd
+Environment=V2SCAR_XRAY_BIN=$INSTALL_DIR/xray
 ExecStart=$INSTALL_DIR/v2scar --nodeid=$node_id
 LimitNOFILE=1000000
 Restart=always
@@ -275,14 +279,6 @@ WantedBy=multi-user.target
 EOF
     install_file "$WORK_DIR/v2ray.service" "$UNIT_DIR/v2ray.service" 0644
     install_file "$WORK_DIR/v2scar.service" "$UNIT_DIR/v2scar.service" 0644
-}
-
-enable_managed_restart() {
-    local dropin="$UNIT_DIR/v2scar.service.d"
-    install -d -- "$dropin"
-    printf '[Service]\nEnvironment=V2SCAR_RESTART_MODE=systemd\nEnvironment=V2SCAR_XRAY_BIN=%s/xray\n' "$INSTALL_DIR" > "$WORK_DIR/90-mcp-restart.conf"
-    install_file "$WORK_DIR/90-mcp-restart.conf" "$dropin/90-mcp-restart.conf" 0644
-    systemctl daemon-reload
 }
 
 restart_node() {
@@ -359,10 +355,8 @@ SYSCTL
 
 remove_node() {
     systemctl disable --now v2scar.service v2ray.service
-    rm -f -- "$UNIT_DIR/v2scar.service" "$UNIT_DIR/v2ray.service" "$UNIT_DIR/v2scar.service.d/90-mcp-restart.conf"
-    rmdir -- "$UNIT_DIR/v2scar.service.d" 2>/dev/null || true
+    rm -f -- "$UNIT_DIR/v2scar.service" "$UNIT_DIR/v2ray.service"
     systemctl daemon-reload
-    rm -f -- "$INSTALL_DIR/.mcp-systemd-installed"
 }
 
 schedule_node_restart() (
@@ -508,9 +502,7 @@ systemd_files_present() {
 
 detect_nodes() {
     systemd_installed=0 systemd_reinstall=0 docker_installed=0 docker_reinstall=0 docker_project=
-    if [[ -e $UNIT_DIR/v2scar.service || -e $UNIT_DIR/v2ray.service ||
-        -f $UNIT_DIR/v2scar.service.d/90-mcp-restart.conf ||
-        -f $INSTALL_DIR/.mcp-systemd-installed ]]; then
+    if [[ -f $UNIT_DIR/v2scar.service ]]; then
         systemd_installed=1
         if ! systemd_files_present; then
             systemd_reinstall=1
@@ -620,6 +612,7 @@ stop_children() {
 trap 'stop_children; exit 0' TERM INT USR1
 ./v2scar_alpine "$@" &
 sidecar_pid=$!
+sleep 2
 
 attempt=0
 while ! { [ -s server_config.json ] && "$V2SCAR_XRAY_BIN" run -test -config server_config.json >/dev/null 2>&1; }; do
@@ -677,11 +670,10 @@ deploy() {
         success 'Docker 已完成容器启动。可在菜单选 4 查看日志。'
     else
         progress '正在配置 systemd 服务...'
-        if [[ $operation == install ]]; then write_units; fi
-        enable_managed_restart
+        write_units
+        systemctl daemon-reload
         if [[ $operation == install ]]; then systemctl enable v2scar.service v2ray.service; fi
         restart_node
-        touch -- "$INSTALL_DIR/.mcp-systemd-installed"
     fi
 }
 
@@ -738,6 +730,7 @@ restart_installed() {
     progress "正在检查 $backend 节点的 v2scar 版本..."
     if ! sidecar_current "$SIDECAR_BIN" ||
         [[ $backend == docker && ! -f $DOCKER_DIR/compose.mcp.yml ]]; then
+        if [[ $backend == systemd ]]; then load_node_credentials "$NODE_DIR/.env"; fi
         prepare_work
         if ! sidecar_current "$SIDECAR_BIN"; then
             [[ -n ${V2SCAR_BIN_SOURCE:-} ]] || command -v curl >/dev/null || ensure_download_tools
