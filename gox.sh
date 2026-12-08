@@ -43,7 +43,7 @@ api_call() {
     shift
     if ! reply=$(curl -sS --connect-timeout 10 --max-time 30 --get \
         --write-out '\n%{http_code}' "$API/api/$endpoint" "$@"); then
-        error "无法连接 MCP 接口 $endpoint，请检查网络或面板地址。"
+        error "无法连接 MCP 接口 ${endpoint}，请检查网络或面板地址。"
         return 1
     fi
     status=${reply##*$'\n'}
@@ -55,13 +55,13 @@ api_call() {
             return 41 ;;
         404)
             if [[ $body =~ \"msg\"[[:space:]]*:[[:space:]]*\"id[[:space:]]error\" ]]; then
-                error "MCP 找不到主机 ID $node_id（HTTP 404）。请核对 ID，或先在面板添加节点。"
+                error "MCP 找不到主机 ID ${node_id}（HTTP 404）。请核对 ID，或先在面板添加节点。"
             else
                 error "MCP 接口 $endpoint 返回 HTTP 404。请检查面板地址和 API 路径。"
             fi
             return 1 ;;
         *)
-            error "MCP 接口 $endpoint 返回 HTTP $status。"
+            error "MCP 接口 $endpoint 返回 HTTP ${status}。"
             return 1 ;;
     esac
 }
@@ -426,7 +426,7 @@ prepare_sidecar() {
         progress '已安装的 v2scar 达到目标版本。'
         return
     fi
-    progress "正在更新 v2scar（目标版本 $V2SCAR_LATEST_VERSION）..."
+    progress "正在更新 v2scar（目标版本 ${V2SCAR_LATEST_VERSION}）..."
     local source=${V2SCAR_BIN_SOURCE:-}
     if [[ -n $source ]]; then
         [[ -f $source && -r $source ]] || die "无法读取 v2scar 文件：$source"
@@ -434,10 +434,10 @@ prepare_sidecar() {
     else
         local url="${V2SCAR_RELEASE_BASE%/}/$sidecar_asset"
         download_file "$url" "$WORK_DIR/v2scar" ||
-            die "无法下载 $url。请指定已上传此架构附件的 V2SCAR_RELEASE_BASE，或用 V2SCAR_BIN_SOURCE 指定本地文件。"
+            die "无法下载 ${url}。请指定已上传此架构附件的 V2SCAR_RELEASE_BASE，或用 V2SCAR_BIN_SOURCE 指定本地文件。"
         chmod 0755 "$WORK_DIR/v2scar"
     fi
-    sidecar_current "$WORK_DIR/v2scar" || die "v2scar 文件无法运行或低于目标版本 $V2SCAR_LATEST_VERSION。"
+    sidecar_current "$WORK_DIR/v2scar" || die "v2scar 文件无法运行或低于目标版本 ${V2SCAR_LATEST_VERSION}。"
 }
 
 prepare_work() {
@@ -448,7 +448,7 @@ prepare_work() {
 prepare_files() {
     ensure_download_tools
     prepare_work
-    progress "正在为 $backend 节点准备 $sidecar_asset 和 $xray_asset。"
+    progress "正在为 $backend 节点准备 $sidecar_asset 和 ${xray_asset}。"
     prepare_sidecar
     progress "正在准备 Xray $XRAY_VERSION..."
     local url="https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION/$xray_asset"
@@ -540,7 +540,7 @@ compose() {
 
 write_docker_files() {
     install -d -- "$DOCKER_DIR/docker"
-    progress "正在生成 Dockerfile、Compose 和入口脚本（$DOCKER_DIR）..."
+    progress "正在生成 Dockerfile、Compose 和入口脚本（${DOCKER_DIR}）..."
     cat > "$WORK_DIR/Dockerfile" <<'DOCKERFILE'
 FROM alpine:3.24
 RUN apk add --no-cache ca-certificates procps-ng
@@ -679,13 +679,13 @@ deploy() {
 
 install_node() {
     local port saved_node_id saved_token
-    progress "开始安装 $backend 节点（$NODE_DIR）。"
+    progress "开始安装 $backend 节点（${NODE_DIR}）。"
     ensure_download_tools
     saved_node_id=$(env_value nodeId "$NODE_DIR/.env")
     saved_token=$(env_value token "$NODE_DIR/.env")
     if [[ -n $deploy_node_id ]]; then
         if [[ $saved_node_id =~ ^[1-9][0-9]*$ && $saved_node_id != "$deploy_node_id" ]]; then
-            die "安装目录已有主机 ID $saved_node_id，请使用该主机的部署命令。"
+            die "安装目录已有主机 ID ${saved_node_id}，请使用该主机的部署命令。"
         fi
         node_id=$deploy_node_id
         node_token=$deploy_token
@@ -716,7 +716,7 @@ install_node() {
 }
 
 update_node() {
-    progress "开始更新 $backend 节点（$NODE_DIR）。"
+    progress "开始更新 $backend 节点（${NODE_DIR}）。"
     load_node_credentials "$NODE_DIR/.env"
     if [[ $backend == systemd ]]; then
         [[ -f $UNIT_DIR/v2scar.service && -f $UNIT_DIR/v2ray.service ]] || die '节点服务文件不完整。'
@@ -770,9 +770,9 @@ refresh_port() {
         front_port=${BASH_REMATCH[1]}
     fi
     if valid_port "$front_port"; then
-        success "MCP 已将服务端口更新为 $port（前置端口：$front_port）。"
+        success "MCP 已将服务端口更新为 ${port}（前置端口：${front_port}）。"
     else
-        success "MCP 已将服务端口更新为 $port。"
+        success "MCP 已将服务端口更新为 ${port}。"
     fi
     if [[ $backend == docker ]]; then
         write_docker_env "$port"
@@ -871,7 +871,7 @@ main() {
         reinstall=$systemd_reinstall
     fi
     if [[ $reinstall == 1 ]]; then
-        warn "$backend 节点的安装文件缺失（$NODE_DIR）。"
+        warn "$backend 节点的安装文件缺失（${NODE_DIR}）。"
         if ! read -rp "是否重新安装 $backend 节点？[y/N] " choice || [[ $choice != [yY] ]]; then
             progress '已取消重新安装。'
             return 0
