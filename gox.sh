@@ -684,7 +684,7 @@ install_node() {
     saved_node_id=$(env_value nodeId "$NODE_DIR/.env")
     saved_token=$(env_value token "$NODE_DIR/.env")
     if [[ -n $deploy_node_id ]]; then
-        if [[ $saved_node_id =~ ^[1-9][0-9]*$ && $saved_node_id != "$deploy_node_id" ]]; then
+        if [[ $installed == 1 && $saved_node_id =~ ^[1-9][0-9]*$ && $saved_node_id != "$deploy_node_id" ]]; then
             die "安装目录已有主机 ID ${saved_node_id}，请使用该主机的部署命令。"
         fi
         node_id=$deploy_node_id
@@ -703,6 +703,9 @@ install_node() {
     fi
     prepare_files
     install -d -- "$NODE_DIR"
+    if [[ $saved_node_id =~ ^[1-9][0-9]*$ && $saved_node_id != "$node_id" ]]; then
+        rm -f -- "$NODE_DIR/server_config.json" "$NODE_DIR/server_config.json.restart-state"
+    fi
     remember_node_token
     if [[ $backend == docker ]]; then
         write_docker_env "$port"
