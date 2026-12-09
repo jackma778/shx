@@ -191,7 +191,7 @@ ensure_download_tools() {
 }
 
 prepare_docker() {
-    local choice
+    local choice status
     if ! command -v docker >/dev/null; then
         warn '未检测到 Docker。可以安装 Docker，或改用 systemd 部署。'
         read -rp '安装 Docker？[y=安装 / s=改用 systemd / N=取消] ' choice || return 2
@@ -201,7 +201,7 @@ prepare_docker() {
                 progress '正在通过 Docker 官方脚本安装 Docker 和 Compose...'
                 wget -qO- https://get.docker.com/ | sh || die 'Docker 安装失败。可以改用 systemd 部署。'
                 if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] &&
-                    ! docker info >/dev/null 2>&1; then
+                    ! timeout -k 2s 10s docker info >/dev/null 2>&1; then
                     progress '正在启动 Docker 服务...'
                     systemctl start docker || die '无法启动 Docker 服务。'
                 fi ;;
@@ -209,8 +209,24 @@ prepare_docker() {
             *) progress '已取消安装 Docker。下次可选择 systemd 部署。'; return 2 ;;
         esac
     fi
-    docker compose version >/dev/null 2>&1 || die 'Docker Compose 插件不可用。请安装插件或改用 systemd 部署。'
-    docker info >/dev/null 2>&1 || die 'Docker 服务不可用。请启动 Docker 或改用 systemd 部署。'
+    progress '正在检查 Docker Compose 插件...'
+    timeout -k 2s 10s docker compose version >/dev/null || {
+        status=$?
+        case "$status" in
+            124|137) die 'Docker Compose 版本检查超时。请检查 docker compose version 是否能正常返回。' ;;
+            130) exit 130 ;;
+            *) die 'Docker Compose 插件不可用。请安装插件或改用 systemd 部署。' ;;
+        esac
+    }
+    progress '正在检查 Docker 服务...'
+    timeout -k 2s 10s docker info >/dev/null || {
+        status=$?
+        case "$status" in
+            124|137) die 'Docker 服务检查超时。请检查 docker info 是否能正常返回。' ;;
+            130) exit 130 ;;
+            *) die 'Docker 服务不可用。请启动 Docker 或改用 systemd 部署。' ;;
+        esac
+    }
 }
 
 install_files() {
